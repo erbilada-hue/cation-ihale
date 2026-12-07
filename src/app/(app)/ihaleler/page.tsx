@@ -135,6 +135,7 @@ export default async function IhalelerSayfasi({ searchParams }: { searchParams: 
                 <th className="hidden px-4 py-3 text-right font-medium sm:table-cell">Ürün</th>
                 <th className="px-4 py-3 font-medium">Aşama</th>
                 <th className="hidden px-4 py-3 font-medium sm:table-cell">Sonuç</th>
+                <th className="px-4 py-3 text-right font-medium">Maliyet</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-cizgi">
@@ -177,6 +178,19 @@ export default async function IhalelerSayfasi({ searchParams }: { searchParams: 
                       <span className="rozet bg-green-100 text-green-800">✓ Olumlu</span>
                     ) : i.sonuc === "olumsuz" ? (
                       <span className="rozet bg-red-100 text-red-800">✗ Olumsuz</span>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {(i.ihale_urunleri?.length ?? 0) > 0 ? (
+                      <a
+                        href={`/api/excel/maliyet/${i.id}`}
+                        className="whitespace-nowrap text-sm font-medium text-brand hover:underline"
+                        title="Ürünlerin maliyet dosyasını Excel olarak indir"
+                      >
+                        Excel ↓
+                      </a>
                     ) : (
                       <span className="text-slate-400">—</span>
                     )}

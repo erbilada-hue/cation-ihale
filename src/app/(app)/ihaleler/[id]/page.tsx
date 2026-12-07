@@ -85,7 +85,11 @@ export default async function IhaleDetaySayfasi({ params }: { params: { id: stri
             <span className="rozet bg-brand-soft text-brand">{asamaAdi(ihale.asama)}</span>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {/* Dosya indirilir; sayfa yerinde kalır */}
+          <a href={`/api/excel/maliyet/${ihale.id}`} className="btn-ikincil">
+            Excel&apos;e aktar
+          </a>
           <Link href={`/ihaleler/${ihale.id}/duzenle`} className="btn-ikincil">
             Bilgileri düzenle
           </Link>
