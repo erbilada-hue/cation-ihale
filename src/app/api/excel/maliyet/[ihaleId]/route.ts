@@ -1,11 +1,11 @@
 import { sunucuIstemcisi } from "@/lib/supabase/server";
-import { fiyatListesiniGetir, ihaleGetir, segmentleriGetir, urunleriGetir } from "@/lib/veri";
+import { ihaleGetir, urunleriGetir } from "@/lib/veri";
 import { maliyetExceliDosyasi, maliyetExceliOlustur } from "@/lib/maliyetExceli";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** İhalenin iç maliyet tablosunu Excel (.xlsx) olarak indirir */
+/** İhalenin ürün maliyet dosyasını Excel (.xlsx) olarak indirir: her ürün ayrı sayfada */
 export async function GET(_istek: Request, { params }: { params: { ihaleId: string } }) {
   const supabase = sunucuIstemcisi();
   const {
@@ -15,18 +15,12 @@ export async function GET(_istek: Request, { params }: { params: { ihaleId: stri
 
   const ihale = await ihaleGetir(supabase, params.ihaleId);
   if (!ihale) return new Response("İhale bulunamadı.", { status: 404 });
-  const [urunler, segmentler, fiyatListesi] = await Promise.all([
-    urunleriGetir(supabase, ihale.id),
-    segmentleriGetir(supabase),
-    fiyatListesiniGetir(supabase),
-  ]);
-  const tedarikciAdlari = Object.fromEntries(fiyatListesi.map((f) => [f.id, f.tedarikci_adi]));
+  const urunler = await urunleriGetir(supabase, ihale.id);
+  if (urunler.length === 0) return new Response("Bu ihalede henüz ürün yok.", { status: 400 });
 
   try {
-    const dosya = maliyetExceliDosyasi(
-      maliyetExceliOlustur(ihale, urunler, segmentler.find((s) => s.segment === ihale.segment), tedarikciAdlari),
-    );
-    const ad = `Ic-Maliyet-${ihale.ad}.xlsx`;
+    const dosya = await maliyetExceliDosyasi(maliyetExceliOlustur(ihale, urunler));
+    const ad = `${ihale.ad} - maliyet.xlsx`;
     const ascii = ad.normalize("NFKD").replace(/[^\x20-\x7e]/g, "").replace(/["\\]/g, "");
     return new Response(new Uint8Array(dosya), {
       headers: {

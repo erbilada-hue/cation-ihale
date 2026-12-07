@@ -1,83 +1,104 @@
 import { describe, expect, it } from "vitest";
-import * as XLSX from "xlsx";
-import { maliyetExceliDosyasi, maliyetExceliOlustur } from "./maliyetExceli";
+import ExcelJS from "exceljs";
+import { maliyetExceliDosyasi, maliyetExceliOlustur, sayfaAdi } from "./maliyetExceli";
 import type { Ihale, UrunKalemli } from "./tipler";
 
 const ihale = {
   id: "i",
   ad: "Belediye Tişört",
   musteri: "Örnek Belediye",
-  kaynak: "sartname",
-  kaynak_dosya: "sartname.pdf",
-  segment: null,
   usd_kuru: 40,
   eur_kuru: null,
   teklif_para_birimi: "TRY",
   ihracat: false,
 } as unknown as Ihale;
 
+const kalem = (o: Partial<UrunKalemli["urun_kalemleri"][number]>) => ({
+  id: "k", urun_id: "u", sablon_id: null, ad: "Kalem", zorunlu: true, birim: "adet",
+  kullanim: 1, birim_fiyat: 1, para_birimi: "TRY" as const, tedarikci_fiyat_id: null, sira: 0, ...o,
+});
+
 const urun: UrunKalemli = {
-  id: "u",
-  ihale_id: "i",
-  urun_grubu: "tisort_polo",
-  ad: "Tişört",
-  aciklama: "",
-  adet: 1000,
-  fire_orani: 5,
-  kar_marji: 20,
-  kdv_orani: 10,
-  sira: 0,
+  id: "u", ihale_id: "i", urun_grubu: "tisort_polo", ad: "Tişört", aciklama: "Baskı ölçüsü tahmini.",
+  adet: 1000, fire_orani: 5, kar_marji: 20, kdv_orani: 10, sira: 0,
   urun_kalemleri: [
-    { id: "k1", urun_id: "u", sablon_id: null, ad: "Ana kumaş", zorunlu: true, birim: "kg", kullanim: 0.25, birim_fiyat: 400, para_birimi: "TRY", tedarikci_fiyat_id: "f1", sira: 0 },
-    { id: "k2", urun_id: "u", sablon_id: null, ad: "Etiket", zorunlu: true, birim: "adet", kullanim: 1, birim_fiyat: 0.5, para_birimi: "USD", tedarikci_fiyat_id: null, sira: 1 },
+    kalem({ ad: "Ana kumaş", birim: "kg", kullanim: 0.25, birim_fiyat: 400 }),
+    kalem({ ad: "Etiket", kullanim: 1, birim_fiyat: 0.5, para_birimi: "USD" }),
   ],
 };
 
-function oku(kitap: XLSX.WorkBook) {
-  const geri = XLSX.read(maliyetExceliDosyasi(kitap), { type: "buffer", cellNF: true });
-  const satirlar = (ad: string) => XLSX.utils.sheet_to_json<unknown[]>(geri.Sheets[ad], { header: 1, defval: null });
-  return { geri, satirlar };
+async function oku(kitap: ExcelJS.Workbook) {
+  const geri = new ExcelJS.Workbook();
+  await geri.xlsx.load((await maliyetExceliDosyasi(kitap)) as unknown as ArrayBuffer);
+  return geri;
+}
+const deger = (c: ExcelJS.Cell) => (c.value && typeof c.value === "object" && "result" in c.value ? c.value.result : c.value);
+function etiketle(s: ExcelJS.Worksheet, etiket: string) {
+  let bulunan: ExcelJS.Cell | undefined;
+  s.eachRow((r) => {
+    if (String(r.getCell(5).value ?? "").startsWith(etiket)) bulunan ??= r.getCell(6);
+  });
+  return bulunan!;
 }
 
 describe("maliyetExceliOlustur", () => {
-  it("maliyet zinciri ve kalem dökümü", () => {
-    const { geri, satirlar } = oku(maliyetExceliOlustur(ihale, [urun], undefined, { f1: "Kumaşçı A" }, new Date("2026-12-07")));
-    expect(geri.SheetNames).toEqual(["Maliyet özeti", "Kalem dökümü"]);
+  it("her ürün ayrı sayfada, maliyet zinciri formülle", async () => {
+    const k = await oku(maliyetExceliOlustur(ihale, [urun, { ...urun, id: "u2", ad: "Tişört" }], new Date("2026-12-07")));
+    expect(k.worksheets.map((s) => s.name)).toEqual(["Tişört", "Tişört (2)", "birim fiyat listesi"]);
+    const s = k.getWorksheet("Tişört")!;
+    expect(s.getCell("B2").value).toBe("Tişört");
+    expect(s.getCell("B3").value).toBe(1000);
+    expect(s.getCell("B4").value).toBe("Ana kumaş");
+    expect(s.getCell("A6").value).toBe("Ana kumaş (kg)");
+    expect(s.getCell("F6").value).toMatchObject({ formula: "B6*C6", result: 100 });
+    // dövizli kalem: döviz × kur = fiyat
+    expect(s.getCell("D7").value).toBe(0.5);
+    expect(s.getCell("E7").value).toBe(40);
+    expect(s.getCell("C7").value).toMatchObject({ formula: "D7*E7", result: 20 });
+    expect(s.getCell("F7").numFmt).toContain("₺");
 
-    const ozet = satirlar("Maliyet özeti");
-    expect(String(ozet[0][0])).toContain("GİZLİ");
-    const b = ozet.findIndex((s) => s[0] === "Ürün");
-    const s = ozet[b + 1] as (number | string)[];
-    // ham = 0,25×400 + 1×0,5×40 = 120; fire dahil 126; teklif 151,2; KDV dahil 166,32
-    expect(s[3]).toBeCloseTo(120);
-    expect(s[6]).toBeCloseTo(126);
-    expect(s[9]).toBeCloseTo(151.2);
-    expect(s[11]).toBeCloseTo(166.32);
-    expect(s[14]).toBeCloseTo(151200);
-    expect(s[17]).toBeCloseTo(25200);
-    const genel = ozet.find((r) => r[0] === "İHALE GENELİ")!;
-    expect(genel[17]).toBeCloseTo(25200);
+    // ham 120 → fire dahil 126 → teklif 151,2 → KDV dahil 166,32
+    expect(deger(etiketle(s, "Maliyet"))).toBeCloseTo(120);
+    expect(deger(etiketle(s, "Fire dahil"))).toBeCloseTo(126);
+    const toplam = etiketle(s, "TOPLAM");
+    expect(toplam.value).toMatchObject({ formula: expect.stringContaining("ROUND") });
+    expect(deger(toplam)).toBeCloseTo(151.2);
+    expect(deger(etiketle(s, "KDV dahil"))).toBeCloseTo(166.32);
+    expect(deger(etiketle(s, "Toplam ("))).toBeCloseTo(151200);
+    expect(s.getCell("E14").fill).toMatchObject({ fgColor: { argb: "FFFFFF00" } });
 
-    // ₺ biçimi hücreye yazılır
-    const hucre = geri.Sheets["Maliyet özeti"][XLSX.utils.encode_cell({ r: b + 1, c: 9 })];
-    expect(hucre.z).toContain("₺");
+    let not = "";
+    s.eachRow((r) => {
+      if (String(r.getCell(1).value ?? "").startsWith("NOT:")) not = String(r.getCell(1).value);
+    });
+    expect(not).toBe("NOT: Baskı ölçüsü tahmini.");
 
-    const kalem = satirlar("Kalem dökümü");
-    const kb = kalem.findIndex((r) => r[0] === "Ürün");
-    expect(kalem[kb + 1]).toEqual(["Tişört", "Ana kumaş", "Zorunlu", "Kumaşçı A", "kg", 0.25, 400, "TRY", null, 100, 100000, ""]);
-    expect(kalem[kb + 2][8]).toBe(40);
-    expect(kalem[kb + 2][9]).toBeCloseTo(20);
+    const liste = k.getWorksheet("birim fiyat listesi")!;
+    expect(liste.getCell("A4").value).toBe("TİŞÖRT");
+    expect(liste.getCell("C4").value).toMatchObject({ formula: `'Tişört'!${toplam.address}`, result: 151.2 });
+    expect(deger(liste.getCell("D6"))).toBeCloseTo(302400);
   });
 
-  it("eksik kâr marjında toplam hesaplanmaz, dövizli teklif sütunu eklenir", () => {
-    const { satirlar } = oku(
-      maliyetExceliOlustur({ ...ihale, teklif_para_birimi: "USD" }, [{ ...urun, kar_marji: null }], undefined),
-    );
-    const ozet = satirlar("Maliyet özeti");
-    const b = ozet.findIndex((r) => r[0] === "Ürün");
-    expect(ozet[b]).toContain("Teklif fiyatı (1 adet, USD)");
-    expect(String(ozet[b + 1].at(-1))).toContain("kâr marjı girilmedi");
-    const genel = ozet.find((r) => r[0] === "İHALE GENELİ")!;
-    expect(genel[14]).toBeNull();
+  it("yuvarlanmış fiyat teklif fiyatıdır; kâr % ondan çıkar", async () => {
+    const k = await oku(maliyetExceliOlustur(ihale, [{ ...urun, yuvarlanmis_fiyat: 155, yuvarlanmis_para_birimi: "TRY" }]));
+    const s = k.getWorksheet("Tişört")!;
+    expect(etiketle(s, "TOPLAM").value).toBe(155);
+    expect(deger(etiketle(s, "Kâr %"))).toBeCloseTo((155 / 126 - 1) * 100);
+  });
+
+  it("eksik kâr marjı işaretlenir", async () => {
+    const k = await oku(maliyetExceliOlustur(ihale, [{ ...urun, kar_marji: null }]));
+    const s = k.getWorksheet("Tişört")!;
+    const kar = etiketle(s, "Kâr %");
+    expect(s.getRow(Number(kar.row)).getCell(7).value).toBe("kâr marjı girilmedi");
+  });
+});
+
+describe("sayfaAdi", () => {
+  it("yasak karakterler, 31 karakter ve tekrar", () => {
+    const k = new Set<string>();
+    expect(sayfaAdi("Mont/Kaban: [kışlık]", k)).toBe("Mont Kaban kışlık");
+    expect(sayfaAdi("a".repeat(40), k)).toHaveLength(31);
+    expect(sayfaAdi("a".repeat(40), k)).toBe("a".repeat(27) + " (2)");
   });
 });
