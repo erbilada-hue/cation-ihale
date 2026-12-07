@@ -291,6 +291,17 @@ export function MaliyetEditoru({
     sekme.git(`/api/pdf/maliyet/${ihaleId}`);
   }
 
+  async function exceleAktar() {
+    setIslemHatasi(null);
+    const tamam = await kayit.bosalt();
+    if (!tamam) {
+      setIslemHatasi("Bazı değişiklikler kaydedilemedi. Sayfayı yenileyip tekrar deneyin.");
+      return;
+    }
+    // Dosya indirilir, sayfa yerinde kalır
+    window.location.href = `/api/excel/maliyet/${ihaleId}`;
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex h-5 items-center justify-end text-xs">
@@ -473,6 +484,9 @@ export function MaliyetEditoru({
             </button>
             <button type="button" className="btn-ikincil" onClick={icRaporAc}>
               İç Maliyet Raporu (PDF)
+            </button>
+            <button type="button" className="btn-ikincil" onClick={exceleAktar}>
+              Maliyeti Excel&apos;e Aktar
             </button>
           </div>
         </section>
