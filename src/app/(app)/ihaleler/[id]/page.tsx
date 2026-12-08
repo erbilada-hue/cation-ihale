@@ -16,6 +16,7 @@ import { asamaAdi } from "@/lib/sabitler";
 import { tarihYaz } from "@/lib/format";
 import { MaliyetEditoru } from "./MaliyetEditoru";
 import { IhaleSilButonu } from "./IhaleSilButonu";
+import { IhaleKopyalaButonu } from "../IhaleKopyalaButonu";
 import { IhaleSonucu } from "./IhaleSonucu";
 import { OgrenmeIsareti } from "./OgrenmeIsareti";
 
@@ -90,6 +91,7 @@ export default async function IhaleDetaySayfasi({ params }: { params: { id: stri
           <a href={`/api/excel/maliyet/${ihale.id}`} className="btn-ikincil">
             Excel&apos;e aktar
           </a>
+          <IhaleKopyalaButonu id={ihale.id} ad={ihale.ad} gorunum="buton" />
           <Link href={`/ihaleler/${ihale.id}/duzenle`} className="btn-ikincil">
             Bilgileri düzenle
           </Link>
