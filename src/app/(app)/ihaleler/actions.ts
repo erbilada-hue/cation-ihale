@@ -160,6 +160,54 @@ export async function ihaleSil(id: string): Promise<Sonuc> {
   redirect("/ihaleler");
 }
 
+/** Kopyada taşınmayan ihale alanları: kimlik, tarih damgaları, aşama ve sonuç */
+const KOPYALANMAYAN_IHALE_ALANLARI = ["id", "created_at", "updated_at", "asama", "sonuc", "sonuc_tarihi"];
+
+/**
+ * İhaleyi bütün bilgileri, ürünleri, kalemleri, fiyatları, fire / kâr / KDV ve kurlarıyla kopyalar.
+ * Teklifler, sonuç, şartname dosyaları ve görseller taşınmaz; kopya "Maliyet" aşamasında başlar.
+ * Bitince yeni ihalenin sayfası açılır.
+ */
+export async function ihaleKopyala(id: string): Promise<Sonuc> {
+  const supabase = sunucuIstemcisi();
+  const { data: kaynak } = await supabase.from("ihaleler").select("*").eq("id", id).maybeSingle();
+  if (!kaynak) return { hata: "Kopyalanacak ihale bulunamadı, sayfayı yenileyin." };
+
+  const { data: urunler } = await supabase
+    .from("ihale_urunleri")
+    .select("id")
+    .eq("ihale_id", id)
+    .order("sira")
+    .order("created_at");
+
+  const kayit = Object.fromEntries(
+    Object.entries(kaynak as Record<string, unknown>).filter(([k]) => !KOPYALANMAYAN_IHALE_ALANLARI.includes(k)),
+  );
+  const { data: yeni, error } = await supabase
+    .from("ihaleler")
+    .insert({
+      ...kayit,
+      ad: `${String(kaynak.ad)} (kopya)`,
+      asama: (urunler ?? []).length > 0 ? "maliyet" : "ihale",
+    })
+    .select("id")
+    .single();
+  if (error) return { hata: "İhale kopyalanamadı: " + error.message };
+
+  for (const u of urunler ?? []) {
+    const s = await urunKopyala(u.id as string, yeni.id);
+    if (s.hata) {
+      // Yarım kopya bırakılmaz
+      await supabase.from("ihaleler").delete().eq("id", yeni.id);
+      return { hata: "İhale kopyalanamadı: " + s.hata };
+    }
+  }
+
+  revalidatePath("/ihaleler");
+  revalidatePath("/");
+  redirect(`/ihaleler/${yeni.id}`);
+}
+
 /** İhalede dolar / euro kuru. Boş bırakılabilir; dövizli kalem varsa teklif için gerekir. */
 export async function ihaleKurGuncelle(
   ihaleId: string,
