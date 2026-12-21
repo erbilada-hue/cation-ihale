@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  dizindenOtomatikFiyat,
   enUygunFiyat,
+  eslesenFiyatlar,
+  fiyatDizini,
   eskiMi,
   fiyatTalebiMesaji,
   gunFarki,
@@ -151,5 +154,47 @@ describe("kalem aileleri", () => {
     expect(otomatikFiyat("Düğme", [f("a", "Düğme", "18 boy", 0.2), f("b", "Düğme", "28 boy", 0.5)], kurlar, bugun)).toBeNull();
     expect(otomatikFiyat("Düğme", [f("a", "Düğme", "18 boy", 0.2), f("b", "Düğme", "18 BOY", 0.18)], kurlar, bugun)?.id).toBe("b");
     expect(otomatikFiyat("Ana fermuar", [f("a", "Fermuar", "", 5)], kurlar, bugun)).toBeNull();
+  });
+});
+
+describe("fiyatDizini", () => {
+  const bugun = new Date("2026-10-06T12:00:00+03:00");
+  const kurlar = { USD: null, EUR: null };
+  const f = (id: string, kalem_adi: string, aciklama = "", fiyat = 1) => ({
+    id,
+    kalem_adi,
+    aciklama,
+    fiyat,
+    para_birimi: "TRY",
+    fiyat_tarihi: "2026-10-01",
+  });
+  const liste = [
+    f("1", "Fermuar"),
+    f("2", "Ana kumaş"),
+    f("3", "Düğme", "18 boy", 0.2),
+    f("4", "Ana fermuar"),
+    f("5", "Dikiş ipliği"),
+    f("6", "Düğme", "18 BOY", 0.18),
+    f("7", "Polar kumaş"),
+    f("8", "Cırt bant"),
+    f("9", "Reflektör bant"),
+  ];
+  const kalemler = ["Ana fermuar", "Fermuar", "Dış kumaş", "Düğme", "Dikiş ipliği", "Velkro / Cırt bant", "Reflektör bant", "Yok böyle"];
+
+  it("eşleşmeler kalemleEslesir ile birebir aynı, sıra korunur", () => {
+    const dizin = fiyatDizini(liste);
+    for (const k of kalemler) {
+      expect(eslesenFiyatlar(dizin, k).map((x) => x.id)).toEqual(
+        liste.filter((x) => kalemleEslesir(x.kalem_adi, k)).map((x) => x.id),
+      );
+    }
+  });
+
+  it("otomatik fiyat otomatikFiyat ile aynı", () => {
+    const dizin = fiyatDizini(liste);
+    for (const k of kalemler) {
+      expect(dizindenOtomatikFiyat(dizin, k, kurlar, bugun)?.id).toBe(otomatikFiyat(k, liste, kurlar, bugun)?.id);
+    }
+    expect(dizin.idIle.get("6")?.fiyat).toBe(0.18);
   });
 });
