@@ -32,14 +32,28 @@ export function kalemAnahtari(ad: string): string {
   return sadelestir(ad);
 }
 
+// toLocaleDateString her çağrıda yeni bir biçimlendirici kurar ve çok yavaştır; maliyet tablosu her tuşta
+// yüzlerce fiyatın tarihine bakar. Biçimlendirici bir kez kurulur, aynı anın günü bir kez hesaplanır.
+const istanbulGunu = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Istanbul" });
+const gunOnbellegi = new Map<number, number>();
+
+/** Anın Türkiye saatine göre günü (UTC gece yarısı ms olarak) */
+function turkiyeGunu(d: Date): number {
+  const ms = d.getTime();
+  let gun = gunOnbellegi.get(ms);
+  if (gun === undefined) {
+    const [y, a, g] = istanbulGunu.format(d).split("-").map(Number);
+    gun = Date.UTC(y, a - 1, g);
+    if (gunOnbellegi.size > 5000) gunOnbellegi.clear();
+    gunOnbellegi.set(ms, gun);
+  }
+  return gun;
+}
+
 /** Bugünden geriye kaç gün önce (Türkiye saatiyle) */
 export function gunFarki(tarih: string | Date, bugun: Date = new Date()): number {
-  const g = (d: Date) => {
-    const [y, a, gun] = d.toLocaleDateString("sv-SE", { timeZone: "Europe/Istanbul" }).split("-").map(Number);
-    return Date.UTC(y, a - 1, gun);
-  };
   const t = typeof tarih === "string" ? new Date(tarih.length === 10 ? tarih + "T12:00:00+03:00" : tarih) : tarih;
-  return Math.round((g(bugun) - g(t)) / 86_400_000);
+  return Math.round((turkiyeGunu(bugun) - turkiyeGunu(t)) / 86_400_000);
 }
 
 export function eskiMi(fiyatTarihi: string, bugun: Date = new Date()): boolean {
@@ -154,18 +168,16 @@ export function enUygunFiyat<T extends KarsilastirilanFiyat>(
   bugun: Date = new Date(),
 ): T | null {
   if (fiyatlar.length === 0) return null;
-  const sirali = [...fiyatlar].sort((a, b) => {
-    const eskiA = eskiMi(a.fiyat_tarihi, bugun) ? 1 : 0;
-    const eskiB = eskiMi(b.fiyat_tarihi, bugun) ? 1 : 0;
-    if (eskiA !== eskiB) return eskiA - eskiB;
-    const tlA = tlKarsiligi(a, kurlar);
-    const tlB = tlKarsiligi(b, kurlar);
-    if (tlA == null && tlB == null) return 0;
-    if (tlA == null) return 1;
-    if (tlB == null) return -1;
-    return tlA - tlB;
+  // Eski mi ve TL karşılığı her fiyat için bir kez hesaplanır (sıralama her karşılaştırmada tekrar sorardı)
+  const bilgiler = fiyatlar.map((f) => ({ f, eski: eskiMi(f.fiyat_tarihi, bugun) ? 1 : 0, tl: tlKarsiligi(f, kurlar) }));
+  bilgiler.sort((a, b) => {
+    if (a.eski !== b.eski) return a.eski - b.eski;
+    if (a.tl == null && b.tl == null) return 0;
+    if (a.tl == null) return 1;
+    if (b.tl == null) return -1;
+    return a.tl - b.tl;
   });
-  return sirali[0];
+  return bilgiler[0].f;
 }
 
 /** Liste satırında gösterim: "₺137,50 / m" */
