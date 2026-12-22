@@ -143,7 +143,7 @@ export function SartnameAnalizi({ ihaleId, dosya, sablonlar, segmentler, oncekiS
         setOkunuyor(false);
         void kalemleriHesapla(ilk);
       } catch {
-        setHata("Analiz yarıda kesildi: çok uzun sürdü ya da bağlantı koptu. Tekrar deneyin; yine olursa bana haber verin.");
+        setHata("Sunucu dosyayı okurken cevap vermeyi bıraktı. Sayfayı yenileyip tekrar deneyin; yine olursa dosyanın adını ve ne kadar beklediğinizi bana yazın.");
       } finally {
         setOkunuyor(false);
       }
