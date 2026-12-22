@@ -10,7 +10,6 @@ import {
   kalemSablonlariniGetir,
   kalemiDuzelt,
   maliyetGirdisi,
-  ogrenilenIhaleler,
   urunleriGetir,
   urunuDuzelt,
 } from "@/lib/veri";
@@ -21,19 +20,10 @@ import type { IhaleDosyasi, IhaleGorseli, KalemSablonu, UrunKalemi, UrunKalemli 
 import { GORSEL_ON_EKI, SARTNAME_KLASORU } from "@/lib/dosya";
 import { yuvarlanmisFiyat } from "@/lib/maliyetGirdisi";
 import { tarihMetni } from "@/lib/format";
-import { belgeyiHazirlaAsync } from "@/lib/belgeMetni";
 import { yapilandirilmisOku } from "@/lib/ai";
-import {
-  ANALIZ_SISTEM_ISTEMI,
-  AnalizSemasi,
-  analiziEslestir,
-  gecmisOrnekMetni,
-  kutuphaneMetni,
-  type AnalizSonucu,
-  type GecmisUrun,
-} from "@/lib/sartnameAnalizi";
+import type { AnalizSonucu } from "@/lib/sartnameAnalizi";
+import { urunListesiCikar } from "@/lib/analizSunucu";
 import { MARJ_SISTEM_ISTEMI, MarjSemasi, marjIstemi, oneriyiDuzelt, type MarjGirdisi, type MarjOnerisi } from "@/lib/marjTavsiyesi";
-import type { BetaContentBlockParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 
 export type Sonuc<T = null> = { hata: string; veri?: undefined } | { hata?: undefined; veri: T };
 
@@ -775,75 +765,16 @@ export async function gorselSil(gorselId: string): Promise<Sonuc> {
 // ---------------------------------------------------------------------------
 
 /**
- * Teklif verilmiş veya kazanılmış ihalelerdeki ürünler ve kalem miktarları (kazanılanlar ve en yeniler önce).
- * Kullanıcının düzeltip onayladığı gerçek miktarlar olduğu için analize örnek olarak verilir.
+ * 1. aşama: dosyayı okuyup türünü, ürünleri, ihale bilgilerini ve uyarıları çıkarır. Ürünlerin kalemleri ve
+ * miktarları ardından /api/analiz/kalemler ile birkaç ürün birden, aynı anda hesaplanır.
  */
-async function gecmisUrunleriGetir(supabase: ReturnType<typeof sunucuIstemcisi>, haricIhaleId: string): Promise<GecmisUrun[]> {
-  const ihaleler = await ogrenilenIhaleler(supabase, haricIhaleId);
-  if (ihaleler.length === 0) return [];
-  const { data } = await supabase
-    .from("ihale_urunleri")
-    .select("ihale_id, urun_grubu, ad, aciklama, urun_kalemleri(ad, birim, kullanim, sira)")
-    .in(
-      "ihale_id",
-      ihaleler.map((i) => i.id),
-    );
-  const sira = new Map(ihaleler.map((ih, i) => [ih.id, i]));
-  const kazanilan = new Set(ihaleler.filter((i) => i.kazanildi).map((i) => i.id));
-  return (data ?? [])
-    .sort((a, b) => (sira.get(a.ihale_id) ?? 0) - (sira.get(b.ihale_id) ?? 0))
-    .map((u) => ({
-      urun_grubu: u.urun_grubu,
-      ad: u.ad,
-      aciklama: (u.aciklama ?? "").slice(0, 160),
-      kazanildi: kazanilan.has(u.ihale_id),
-      kalemler: [...((u.urun_kalemleri ?? []) as { ad: string; birim: string; kullanim: number | string | null; sira: number }[])]
-        .sort((a, b) => a.sira - b.sira)
-        .map((k) => ({ ad: k.ad, birim: k.birim, kullanim: k.kullanim == null ? null : Number(k.kullanim) })),
-    }));
-}
-
 export async function sartnameAnalizEt(dosyaId: string): Promise<Sonuc<AnalizSonucu & { dosyaAdi: string }>> {
-  const supabase = sunucuIstemcisi();
-  const { data } = await supabase.from("ihale_dosyalari").select("*").eq("id", dosyaId).maybeSingle();
-  const dosya = data as IhaleDosyasi | null;
-  if (!dosya) return { hata: "Dosya bulunamadı." };
-  const { data: blob, error } = await supabase.storage.from(SARTNAME_KLASORU).download(dosya.yol);
-  if (error || !blob) return { hata: "Dosya indirilemedi: " + (error?.message ?? "") };
-  const hazir = await belgeyiHazirlaAsync(Buffer.from(await blob.arrayBuffer()), dosya.dosya_adi);
-  if (hazir.hata !== undefined) return { hata: hazir.hata };
-
-  const [sablonlar, firma, gecmis] = await Promise.all([
-    kalemSablonlariniGetir(supabase),
-    firmaAyarlariGetir(supabase),
-    gecmisUrunleriGetir(supabase, dosya.ihale_id),
-  ]);
-  const ornekler = gecmisOrnekMetni(gecmis);
-  const b = hazir.icerik;
-  const belge: BetaContentBlockParam =
-    b.tur === "pdf"
-      ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: b.base64 }, title: dosya.dosya_adi }
-      : b.tur === "gorsel"
-        ? { type: "image", source: { type: "base64", media_type: b.mediaType, data: b.base64 } }
-        : { type: "document", source: { type: "text", media_type: "text/plain", data: b.metin }, title: dosya.dosya_adi };
-  const s = await yapilandirilmisOku({
-    sistem: ANALIZ_SISTEM_ISTEMI,
-    icerik: [
-      belge,
-      {
-        type: "text",
-        text: `Dosya adı: ${dosya.dosya_adi}\nFirmanın adresi: ${firma?.adres || "belirtilmemiş"}\n\nÜrün grupları ve opsiyonel kalemleri:\n${kutuphaneMetni(sablonlar)}\n\n${ornekler ? `Firmanın daha önce teklif verdiği ürünlerdeki kullanımlar (1 adet için):\n${ornekler}\n\n` : ""}Yukarıdaki dosyayı analiz et.`,
-      },
-    ],
-    sema: AnalizSemasi,
-    efor: "low",
-  });
-  if (s.hata !== undefined) return { hata: s.hata };
-  const sonuc = analiziEslestir(s.veri, sablonlar);
-  if (sonuc.urunler.length === 0) {
-    return { hata: "Dosyada ürün bulunamadı. Ürünleri elle ekleyebilirsiniz." };
+  try {
+    return await urunListesiCikar(sunucuIstemcisi(), dosyaId);
+  } catch (e) {
+    console.error("Şartname analizi başarısız", e);
+    return { hata: "Analiz sırasında beklenmeyen bir hata oldu. Tekrar deneyin; yine olursa bana haber verin." };
   }
-  return { veri: { ...sonuc, dosyaAdi: dosya.dosya_adi } };
 }
 
 export type AnalizOnayi = {

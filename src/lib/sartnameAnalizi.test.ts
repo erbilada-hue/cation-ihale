@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analiziEslestir, gecmisOrnekMetni, kutuphaneMetni, type AnalizCiktisi } from "./sartnameAnalizi";
+import { analiziEslestir, gecmisOrnekMetni, kalemIstemi, kalemleriEslestir, kutuphaneMetni, urunListesiIstemi, type AnalizCiktisi } from "./sartnameAnalizi";
 import type { KalemSablonu } from "./tipler";
 
 const sablon = (id: string, urun_grubu: string, ad: string, zorunlu = false, anahtar_kelimeler: string[] = []): KalemSablonu => ({
@@ -133,5 +133,48 @@ describe("gecmisOrnekMetni", () => {
       "- tisort_polo · A: Ana kumaş 0,27 kg; Ribana yaka 0,02 kg",
       "- tisort_polo · B: Ana kumaş 0,27 kg; Ribana yaka 0,02 kg",
     ]);
+  });
+});
+
+describe("iki aşamalı analiz", () => {
+  it("ürün listesi kalemsiz gelince zorunlu kalemlere kütüphane varsayılanı yazılır", () => {
+    const c = cikti();
+    const s = analiziEslestir({ ...c, urunler: c.urunler.map(({ kalemler: _k, ...u }) => u) }, SABLONLAR);
+    expect(s.urunler[0].kalemler).toEqual([{ sablonId: "1", ad: "Ana kumaş", zorunlu: true, birim: "m", kullanim: 2, hesap: "" }]);
+    expect(s.urunler[1].kalemler.map((x) => x.ad)).toEqual(["Ana kumaş", "Fason – Dikim"]);
+  });
+
+  it("ürün listesi isteği bütün grupları verir, kalem istemez", () => {
+    const m = urunListesiIstemi("sartname.pdf");
+    expect(m).toContain("- hazir_urun (Hazır Ürün (al-sat))");
+    expect(m).toContain("Kalem çıkarma");
+  });
+
+  it("kalem isteğinde sadece istenen ürünlerin grupları ve geçmiş örnekleri olur, ürünler numaralanır", () => {
+    const m = kalemIstemi({
+      urunler: [{ ad: "Lakost polo", urun_grubu: "tisort_polo", adet: 500, aciklama: "220 gr pike" }],
+      sablonlar: SABLONLAR,
+      gecmis: [
+        { urun_grubu: "tisort_polo", ad: "Eski polo", aciklama: "", kalemler: [{ ad: "Ana kumaş", birim: "kg", kullanim: 0.27 }] },
+        { urun_grubu: "mont_kaban", ad: "Eski mont", aciklama: "", kalemler: [{ ad: "Ana kumaş", birim: "m", kullanim: 2 }] },
+      ],
+      firmaAdresi: "İstanbul",
+      teslimYeri: "Van",
+    });
+    expect(m).toContain("tisort_polo (Tişört-Polo)");
+    expect(m).not.toContain("mont_kaban");
+    expect(m).toContain("Eski polo");
+    expect(m).toContain("1. Lakost polo · tisort_polo · adet: 500 · 220 gr pike");
+    expect(m).toContain("Teslim yeri: Van");
+  });
+
+  it("kalem cevabını ürün numarasıyla eşleştirir, atlanan ürün için null döner", () => {
+    const urunler = [
+      { ad: "Mont", urun_grubu: "mont_kaban", adet: 10, aciklama: "" },
+      { ad: "Polo", urun_grubu: "tisort_polo", adet: 10, aciklama: "" },
+    ];
+    const s = kalemleriEslestir({ urunler: [{ no: 2, kalemler: [k("Ana kumaş", "kg", 0.27)] }] }, urunler, SABLONLAR);
+    expect(s[0]).toBeNull();
+    expect(s[1]?.[0]).toMatchObject({ sablonId: "5", kullanim: 0.27, birim: "kg" });
   });
 });

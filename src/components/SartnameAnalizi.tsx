@@ -19,14 +19,52 @@ type Props = {
   onKapat: () => void;
 };
 
+/** bekliyor: yapay zekâ kalemleri hesaplıyor; hata: hesaplanamadı, kütüphane varsayılanları duruyor; elle: kullanıcı grubu değiştirdi */
+type KalemDurumu = "bekliyor" | "hazir" | "hata" | "elle";
+
 type Satir = {
+  id: number;
   secili: boolean;
   ad: string;
   urun_grubu: string;
   adet: string;
   aciklama: string;
   kalemler: KalemSatiri[];
+  kalemDurumu: KalemDurumu;
+  kalemHatasi?: string;
 };
+
+/** Aynı anda gönderilen en fazla kalem isteği */
+const AYNI_ANDA = 3;
+/** Bir istekte kalemleri hesaplanan ürün sayısı (sunucudaki sınırla aynı) */
+const GRUP_BOYUTU = 3;
+
+type KalemCevabi = { hata?: string; veri?: (AnalizKalemi[] | null)[] };
+
+/** Birkaç ürünün kalemlerini sunucudan ister; sunucu süre sınırına takılırsa da anlaşılır mesaj döner */
+async function kalemleriIste(dosyaId: string, teslimYeri: string, grup: Satir[]): Promise<KalemCevabi> {
+  try {
+    const r = await fetch("/api/analiz/kalemler", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dosyaId,
+        teslimYeri,
+        urunler: grup.map((s) => ({
+          ad: s.ad.trim().slice(0, 300),
+          urun_grubu: s.urun_grubu,
+          adet: /^\d+$/.test(s.adet.trim()) ? Number(s.adet) : null,
+          aciklama: s.aciklama.trim().slice(0, 2000),
+        })),
+      }),
+    });
+    const cevap = (await r.json().catch(() => null)) as KalemCevabi | null;
+    if (cevap) return cevap;
+    return { hata: r.status === 504 ? "Süre doldu, yapay zekâ bitiremedi. Tekrar deneyin." : "Sunucu cevap vermedi. Tekrar deneyin." };
+  } catch {
+    return { hata: "Bağlantı koptu. Tekrar deneyin." };
+  }
+}
 
 /** Zorunlu kalem her zaman eklenir; opsiyonel ve yeni kalemlerin işaretini kullanıcı kaldırabilir */
 type KalemSatiri = AnalizKalemi & { secili: boolean; kullanimMetni: string };
@@ -52,6 +90,34 @@ export function SartnameAnalizi({ ihaleId, dosya, sablonlar, segmentler, oncekiS
   const [satirlar, setSatirlar] = useState<Satir[]>([]);
   const [uygulaniyor, setUygulaniyor] = useState(false);
   const basladi = useRef(false);
+  const teslimYeri = useRef("");
+
+  /** Ürünlerin kalemlerini gruplar halinde, birkaç istek aynı anda olacak şekilde hesaplatır */
+  async function kalemleriHesapla(hedef: Satir[]) {
+    const ids = new Set(hedef.map((s) => s.id));
+    setSatirlar((l) => l.map((s) => (ids.has(s.id) ? { ...s, kalemDurumu: "bekliyor", kalemHatasi: undefined } : s)));
+    const gruplar: Satir[][] = [];
+    for (let i = 0; i < hedef.length; i += GRUP_BOYUTU) gruplar.push(hedef.slice(i, i + GRUP_BOYUTU));
+    let sira = 0;
+    const isci = async () => {
+      while (sira < gruplar.length) {
+        const grup = gruplar[sira++];
+        const cevap = await kalemleriIste(dosya.id, teslimYeri.current, grup);
+        setSatirlar((l) =>
+          l.map((s) => {
+            const i = grup.findIndex((g) => g.id === s.id);
+            if (i < 0 || s.kalemDurumu !== "bekliyor") return s;
+            // Kullanıcı beklerken grubu değiştirdiyse onun seçtiği grubun kalemleri kalır
+            if (s.urun_grubu !== grup[i].urun_grubu) return { ...s, kalemDurumu: "elle" };
+            const k = cevap.veri?.[i];
+            if (k) return { ...s, kalemler: kalemSatirlari(k), kalemDurumu: "hazir" };
+            return { ...s, kalemDurumu: "hata", kalemHatasi: cevap.hata ?? "Yapay zekâ bu ürünün kalemlerini çıkarmadı." };
+          }),
+        );
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(AYNI_ANDA, gruplar.length) }, isci));
+  }
 
   useEffect(() => {
     if (basladi.current) return;
@@ -62,22 +128,28 @@ export function SartnameAnalizi({ ihaleId, dosya, sablonlar, segmentler, oncekiS
         if (s.hata !== undefined) return setHata(s.hata);
         setAnaliz(s.veri);
         setTur(s.veri.tur);
-        setSatirlar(
-          s.veri.urunler.map((u) => ({
-            secili: true,
-            ad: u.ad,
-            urun_grubu: u.urun_grubu,
-            adet: u.adet != null ? String(u.adet) : "",
-            aciklama: u.aciklama,
-            kalemler: kalemSatirlari(u.kalemler),
-          })),
-        );
+        teslimYeri.current = s.veri.ihale.teslim_yeri;
+        const ilk: Satir[] = s.veri.urunler.map((u, i) => ({
+          id: i,
+          secili: true,
+          ad: u.ad,
+          urun_grubu: u.urun_grubu,
+          adet: u.adet != null ? String(u.adet) : "",
+          aciklama: u.aciklama,
+          kalemler: kalemSatirlari(u.kalemler),
+          kalemDurumu: "bekliyor",
+        }));
+        setSatirlar(ilk);
+        setOkunuyor(false);
+        void kalemleriHesapla(ilk);
       } catch {
         setHata("Analiz yarıda kesildi: çok uzun sürdü ya da bağlantı koptu. Tekrar deneyin; yine olursa bana haber verin.");
       } finally {
         setOkunuyor(false);
       }
     })();
+    // Analiz bir kez başlar; kalemleriHesapla her çizimde yeniden oluşur ama aynı işi yapar
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dosya.id]);
 
   const degistir = (i: number, d: Partial<Satir>) => setSatirlar((l) => l.map((s, j) => (j === i ? { ...s, ...d } : s)));
@@ -90,6 +162,8 @@ export function SartnameAnalizi({ ihaleId, dosya, sablonlar, segmentler, oncekiS
         ? "Ürün adı boş olamaz."
         : seciliSatirlar.some(adetGecersiz)
           ? "Seçili her ürün için adet girin."
+          : seciliSatirlar.some((s) => s.kalemDurumu === "bekliyor")
+            ? "Kalem miktarları hesaplanıyor, biraz bekleyin."
           : seciliSatirlar.some((s) => s.kalemler.some((k) => k.secili && kullanimGecersiz(k)))
             ? "Kullanım miktarlarından biri sayı değil."
           : tur === "brief" && !segment
@@ -227,7 +301,11 @@ export function SartnameAnalizi({ ihaleId, dosya, sablonlar, segmentler, oncekiS
                           id={`a-grup-${i}`}
                           value={r.urun_grubu}
                           onChange={(e) =>
-                            degistir(i, { urun_grubu: e.target.value, kalemler: kalemSatirlari(urunKalemleri(e.target.value, [], sablonlar)) })
+                            degistir(i, {
+                              urun_grubu: e.target.value,
+                              kalemler: kalemSatirlari(urunKalemleri(e.target.value, [], sablonlar)),
+                              kalemDurumu: r.kalemDurumu === "bekliyor" ? "bekliyor" : "elle",
+                            })
                           }
                           className="girdi"
                         >
@@ -254,8 +332,16 @@ export function SartnameAnalizi({ ihaleId, dosya, sablonlar, segmentler, oncekiS
                         <input id={`a-acik-${i}`} value={r.aciklama} onChange={(e) => degistir(i, { aciklama: e.target.value })} className="girdi" />
                       </div>
                     </div>
-                    {r.secili && (
+                    {r.secili && r.kalemDurumu === "bekliyor" && (
+                      <p className="mt-3 text-xs text-slate-500">Kalemler ve 1 adet için kullanım miktarları hesaplanıyor…</p>
+                    )}
+                    {r.secili && r.kalemDurumu !== "bekliyor" && (
                       <div className="mt-3 overflow-x-auto">
+                        {r.kalemDurumu === "hata" && (
+                          <p className="mb-2 text-xs text-red-600">
+                            Kalem miktarları hesaplanamadı: {r.kalemHatasi} Şimdilik kütüphanedeki varsayılanlar yazıldı.
+                          </p>
+                        )}
                         <table className="w-full min-w-[36rem] text-xs">
                           <thead className="text-left text-slate-500">
                             <tr>
@@ -318,6 +404,14 @@ export function SartnameAnalizi({ ihaleId, dosya, sablonlar, segmentler, oncekiS
                         </table>
                         <p className="mt-1 text-xs text-slate-500">
                           Miktarlar yapay zekânın tahminidir, fire hariçtir. Kontrol edip gerekirse düzeltin; onaydan sonra da maliyet tablosunda değiştirebilirsiniz.
+                          {(r.kalemDurumu === "hata" || r.kalemDurumu === "elle") && (
+                            <>
+                              {" "}
+                              <button type="button" className="text-brand underline" onClick={() => void kalemleriHesapla([r])}>
+                                {r.kalemDurumu === "hata" ? "Tekrar dene" : "Yapay zekâyla hesapla"}
+                              </button>
+                            </>
+                          )}
                         </p>
                       </div>
                     )}
