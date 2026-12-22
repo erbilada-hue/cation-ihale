@@ -34,8 +34,12 @@ type Satir = {
   kalemHatasi?: string;
 };
 
-/** Aynı anda gönderilen en fazla kalem isteği */
-const AYNI_ANDA = 3;
+/**
+ * Aynı anda gönderilen en fazla kalem isteği. İlk istek tek başına gider: belge yapay zekânın önbelleğine girer,
+ * sonrakiler belgeyi önbellekten okur (hızlı, ucuz ve dakikalık kotaya sayılmaz). 45 ürünlük şartnamede
+ * hepsi birden gidince belge her seferinde baştan okunuyordu.
+ */
+const AYNI_ANDA = 4;
 /** Bir istekte kalemleri hesaplanan ürün sayısı (sunucudaki sınırla aynı) */
 const GRUP_BOYUTU = 3;
 
@@ -102,21 +106,27 @@ export function SartnameAnalizi({ ihaleId, dosya, sablonlar, segmentler, oncekiS
     const isci = async () => {
       while (sira < gruplar.length) {
         const grup = gruplar[sira++];
-        const cevap = await kalemleriIste(dosya.id, teslimYeri.current, grup);
-        setSatirlar((l) =>
-          l.map((s) => {
-            const i = grup.findIndex((g) => g.id === s.id);
-            if (i < 0 || s.kalemDurumu !== "bekliyor") return s;
-            // Kullanıcı beklerken grubu değiştirdiyse onun seçtiği grubun kalemleri kalır
-            if (s.urun_grubu !== grup[i].urun_grubu) return { ...s, kalemDurumu: "elle" };
-            const k = cevap.veri?.[i];
-            if (k) return { ...s, kalemler: kalemSatirlari(k), kalemDurumu: "hazir" };
-            return { ...s, kalemDurumu: "hata", kalemHatasi: cevap.hata ?? "Yapay zekâ bu ürünün kalemlerini çıkarmadı." };
-          }),
-        );
+        await grubuHesapla(grup);
       }
     };
-    await Promise.all(Array.from({ length: Math.min(AYNI_ANDA, gruplar.length) }, isci));
+    if (gruplar.length > 0) await grubuHesapla(gruplar[sira++]);
+    await Promise.all(Array.from({ length: Math.min(AYNI_ANDA, gruplar.length - sira) }, isci));
+  }
+
+  /** Bir grup ürünün kalemlerini ister ve gelen cevabı satırlara yazar */
+  async function grubuHesapla(grup: Satir[]) {
+    const cevap = await kalemleriIste(dosya.id, teslimYeri.current, grup);
+    setSatirlar((l) =>
+      l.map((s) => {
+        const i = grup.findIndex((g) => g.id === s.id);
+        if (i < 0 || s.kalemDurumu !== "bekliyor") return s;
+        // Kullanıcı beklerken grubu değiştirdiyse onun seçtiği grubun kalemleri kalır
+        if (s.urun_grubu !== grup[i].urun_grubu) return { ...s, kalemDurumu: "elle" };
+        const k = cevap.veri?.[i];
+        if (k) return { ...s, kalemler: kalemSatirlari(k), kalemDurumu: "hazir" };
+        return { ...s, kalemDurumu: "hata", kalemHatasi: cevap.hata ?? "Yapay zekâ bu ürünün kalemlerini çıkarmadı." };
+      }),
+    );
   }
 
   useEffect(() => {
