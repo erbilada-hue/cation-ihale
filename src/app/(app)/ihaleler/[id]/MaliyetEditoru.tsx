@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, memo, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { hesaplaUrun, kalemTutari, yuvarlamaSecenekleri } from "@/lib/maliyet";
 import { kalemGirdisi, maliyetGirdisi, yuvarlanmisFiyat, type Kurlar } from "@/lib/maliyetGirdisi";
@@ -114,10 +114,35 @@ export function MaliyetEditoru({
   // Fiyat listesi bir kez dizinlenir; her tuşa basışta binlerce satır yeniden taranmaz
   const dizin = useMemo(() => fiyatDizini(fiyatListesi), [fiyatListesi]);
 
+  // Değişmeyen ürünün hesabı ve kartı yeniden yapılmaz: 45 ürünlük ihalede bir harf yazınca bütün kartlar
+  // yeniden çiziliyordu. Ürün nesnesi değişmedikçe aynı sonuç nesnesi kullanılır, kart da React.memo ile atlanır.
+  const sonucOnbellegi = useRef(new WeakMap<UrunKalemli, { kurlar: Kurlar; pb: string; sonuc: ReturnType<typeof hesaplaUrun> }>());
   const sonuclar = useMemo(
-    () => urunler.map((u) => ({ urun: u, sonuc: hesaplaUrun(maliyetGirdisi(u, kurlar, teklifAyari.paraBirimi)) })),
+    () =>
+      urunler.map((u) => {
+        const onceki = sonucOnbellegi.current.get(u);
+        if (onceki && onceki.kurlar === kurlar && onceki.pb === teklifAyari.paraBirimi) return { urun: u, sonuc: onceki.sonuc };
+        const sonuc = hesaplaUrun(maliyetGirdisi(u, kurlar, teklifAyari.paraBirimi));
+        sonucOnbellegi.current.set(u, { kurlar, pb: teklifAyari.paraBirimi, sonuc });
+        return { urun: u, sonuc };
+      }),
     [urunler, kurlar, teklifAyari.paraBirimi],
   );
+  const grupSablonlari = useMemo(() => {
+    const m = new Map<string, KalemSablonu[]>();
+    for (const s of sablonlar) (m.get(s.urun_grubu) ?? m.set(s.urun_grubu, []).get(s.urun_grubu)!).push(s);
+    return m;
+  }, [sablonlar]);
+  const urunDosyalari = useMemo(() => {
+    const m = new Map<string, IhaleDosyasi[]>();
+    for (const d of dosyalar) if (d.urun_id) (m.get(d.urun_id) ?? m.set(d.urun_id, []).get(d.urun_id)!).push(d);
+    return m;
+  }, [dosyalar]);
+  const urunGorselleri = useMemo(() => {
+    const m = new Map<string, IhaleGorseli[]>();
+    for (const g of gorseller) if (g.urun_id) (m.get(g.urun_id) ?? m.set(g.urun_id, []).get(g.urun_id)!).push(g);
+    return m;
+  }, [gorseller]);
   const dovizliParaBirimleri = new Set(
     urunler.flatMap((u) => u.urun_kalemleri.map((k) => k.para_birimi)).filter((p) => p !== "TRY"),
   );
@@ -234,6 +259,21 @@ export function MaliyetEditoru({
     }
     return true;
   }
+
+  // Kartlara her çizimde aynı işlev nesnesi verilir (React.memo için); çağrılınca en güncel işlev çalışır
+  const islemRef = useRef({ urunDegistir, kalemDegistir, kalemiEkle, kalemiSil, urunuSil, urunuKopyala });
+  islemRef.current = { urunDegistir, kalemDegistir, kalemiEkle, kalemiSil, urunuSil, urunuKopyala };
+  const kartIslemleri = useMemo<KartIslemleri>(
+    () => ({
+      urunDegistir: (...a) => islemRef.current.urunDegistir(...a),
+      kalemDegistir: (...a) => islemRef.current.kalemDegistir(...a),
+      kalemiEkle: (...a) => islemRef.current.kalemiEkle(...a),
+      kalemiSil: (...a) => islemRef.current.kalemiSil(...a),
+      urunuSil: (...a) => islemRef.current.urunuSil(...a),
+      urunuKopyala: (...a) => islemRef.current.urunuKopyala(...a),
+    }),
+    [],
+  );
 
   // Tarayıcılar, tıklamadan sonra beklenip açılan pencereyi engeller. Bu yüzden
   // sekme tıklama anında açılır, PDF hazır olunca o sekmeye yönlendirilir.
@@ -399,30 +439,15 @@ export function MaliyetEditoru({
           key={urun.id}
           urun={urun}
           sonuc={sonuc}
-          sablonlar={sablonlar.filter((s) => s.urun_grubu === urun.urun_grubu)}
+          sablonlar={grupSablonlari.get(urun.urun_grubu) ?? BOS_SABLON}
           kurlar={kurlar}
-          dosyalar={dosyalar.filter((d) => d.urun_id === urun.id)}
-          gorseller={gorseller.filter((g) => g.urun_id === urun.id)}
+          dosyalar={urunDosyalari.get(urun.id) ?? BOS_DOSYA}
+          gorseller={urunGorselleri.get(urun.id) ?? BOS_GORSEL}
           fiyatDizini={dizin}
-          onUrun={(d) => urunDegistir(urun.id, d)}
-          onKalem={(kalemId, d) => kalemDegistir(urun.id, kalemId, d)}
-          onKalemEkle={(g) => kalemiEkle(urun.id, g)}
-          onKalemSil={(k) => kalemiSil(urun.id, k)}
-          onSil={() => urunuSil(urun)}
+          islem={kartIslemleri}
           digerIhaleler={digerIhaleler}
           teklifAyari={teklifAyari}
-          onKopyala={(hedef) => urunuKopyala(urun, hedef)}
-          kopyaMesaji={
-            kopyaMesaji?.urunId === urun.id ? (
-              <p className="border-b border-cizgi bg-green-50 px-6 py-2 text-sm text-green-800">
-                &ldquo;{kopyaMesaji.ad}&rdquo; ürünü{" "}
-                <Link href={`/ihaleler/${kopyaMesaji.ihaleId}`} className="font-medium underline">
-                  {kopyaMesaji.ihaleAdi}
-                </Link>{" "}
-                ihalesine kopyalandı.
-              </p>
-            ) : null
-          }
+          kopyaMesaji={kopyaMesaji?.urunId === urun.id ? kopyaMesaji : null}
         />
       ))}
 
@@ -552,6 +577,22 @@ function Ozet({ baslik, deger, vurgulu }: { baslik: string; deger: string; vurgu
 
 // ---------------------------------------------------------------------------
 
+const BOS_SABLON: KalemSablonu[] = [];
+const BOS_DOSYA: IhaleDosyasi[] = [];
+const BOS_GORSEL: IhaleGorseli[] = [];
+
+type KopyaMesaji = { urunId: string; ad: string; ihaleId: string; ihaleAdi: string };
+
+/** Ürün kartlarının değişiklikleri yukarı bildirdiği işlevler; her çizimde aynı nesnedir */
+type KartIslemleri = {
+  urunDegistir: (urunId: string, d: Partial<UrunKalemli>) => void;
+  kalemDegistir: (urunId: string, kalemId: string, d: Partial<UrunKalemi>) => void;
+  kalemiEkle: (urunId: string, g: { sablonId: string } | { ad: string; birim: string }) => Promise<void>;
+  kalemiSil: (urunId: string, k: UrunKalemi) => Promise<void>;
+  urunuSil: (urun: UrunKalemli) => Promise<void>;
+  urunuKopyala: (urun: UrunKalemli, hedefIhaleId: string) => Promise<boolean>;
+};
+
 type UrunKartiProps = {
   urun: UrunKalemli;
   sonuc: ReturnType<typeof hesaplaUrun>;
@@ -560,18 +601,14 @@ type UrunKartiProps = {
   dosyalar: IhaleDosyasi[];
   gorseller: IhaleGorseli[];
   fiyatDizini: FiyatDizini<TedarikciFiyatiAdli>;
-  onUrun: (d: Partial<UrunKalemli>) => void;
-  onKalem: (kalemId: string, d: Partial<UrunKalemi>) => void;
-  onKalemEkle: (g: { sablonId: string } | { ad: string; birim: string }) => Promise<void>;
-  onKalemSil: (k: UrunKalemi) => void;
-  onSil: () => void;
+  islem: KartIslemleri;
   digerIhaleler: { id: string; ad: string }[];
   teklifAyari: TeklifAyari;
-  onKopyala: (hedefIhaleId: string) => Promise<boolean>;
-  kopyaMesaji: React.ReactNode;
+  kopyaMesaji: KopyaMesaji | null;
 };
 
-function UrunKarti({
+/** Sadece kendi ürünü (veya kurlar, fiyat listesi) değişince yeniden çizilir */
+const UrunKarti = memo(function UrunKarti({
   urun,
   sonuc,
   sablonlar,
@@ -579,16 +616,17 @@ function UrunKarti({
   dosyalar,
   gorseller,
   fiyatDizini,
-  onUrun,
-  onKalem,
-  onKalemEkle,
-  onKalemSil,
-  onSil,
+  islem,
   digerIhaleler,
   teklifAyari,
-  onKopyala,
   kopyaMesaji,
 }: UrunKartiProps) {
+  const onUrun = (d: Partial<UrunKalemli>) => islem.urunDegistir(urun.id, d);
+  const onKalem = (kalemId: string, d: Partial<UrunKalemi>) => islem.kalemDegistir(urun.id, kalemId, d);
+  const onKalemEkle = (g: { sablonId: string } | { ad: string; birim: string }) => islem.kalemiEkle(urun.id, g);
+  const onKalemSil = (k: UrunKalemi) => islem.kalemiSil(urun.id, k);
+  const onSil = () => islem.urunuSil(urun);
+  const onKopyala = (hedef: string) => islem.urunuKopyala(urun, hedef);
   // Teslim şekline göre (FOB, CIF…) maliyette olması gereken ama eklenmemiş ihracat kalemleri
   const eksikTeslimKalemleri = teslimKalemleri(teklifAyari.teslimSekli).filter(
     (t) => !urun.urun_kalemleri.some((k) => kalemAnahtari(k.ad).includes(t.kelime)),
@@ -650,7 +688,15 @@ function UrunKarti({
           </button>
         </div>
       </header>
-      {kopyaMesaji}
+      {kopyaMesaji && (
+        <p className="border-b border-cizgi bg-green-50 px-6 py-2 text-sm text-green-800">
+          &ldquo;{kopyaMesaji.ad}&rdquo; ürünü{" "}
+          <Link href={`/ihaleler/${kopyaMesaji.ihaleId}`} className="font-medium underline">
+            {kopyaMesaji.ihaleAdi}
+          </Link>{" "}
+          ihalesine kopyalandı.
+        </p>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 border-b border-cizgi p-4 sm:p-6 lg:border-b-0 lg:border-r">
@@ -987,7 +1033,7 @@ function UrunKarti({
       </div>
     </section>
   );
-}
+});
 
 /**
  * Teklif fiyatını yuvarlama (ör. 666,60 ₺ → 665 ya da 670 ₺). Yuvarlama teklif para biriminde yapılır;
