@@ -226,3 +226,62 @@ export function otomatikFiyat<T extends KarsilastirilanFiyat & { kalem_adi: stri
   if (new Set(ayni.map((f) => kalemAnahtari(f.aciklama))).size > 1) return null;
   return enUygunFiyat(ayni, kurlar, bugun);
 }
+
+// ---------------------------------------------------------------------------
+// Fiyat listesi dizini: maliyet tablosu her tuşa basışta yeniden çizilir. Binlerce
+// fiyat satırının adını her seferinde sadeleştirmek ekranı kasıyordu; bu dizin
+// her satırın anahtarını ve ailesini bir kez hesaplar, kalem başına arama hızlı olur.
+// ---------------------------------------------------------------------------
+
+export type FiyatDizini<T extends { id: string; kalem_adi: string }> = {
+  /** id → fiyat */
+  idIle: Map<string, T>;
+  /** sadeleştirilmiş kalem adı → o adı taşıyan fiyatlar (listedeki sırayla) */
+  anahtarIle: Map<string, T[]>;
+  /** kalem ailesi → o aileden fiyatlar (listedeki sırayla) */
+  aileIle: Map<string, T[]>;
+  /** listedeki sıra; birleştirilen sonuçlar bu sıraya göre dizilir */
+  sira: Map<T, number>;
+};
+
+export function fiyatDizini<T extends { id: string; kalem_adi: string }>(fiyatlar: T[]): FiyatDizini<T> {
+  const idIle = new Map<string, T>();
+  const anahtarIle = new Map<string, T[]>();
+  const aileIle = new Map<string, T[]>();
+  const sira = new Map<T, number>();
+  // Aynı ad tekrar tekrar geçer (ör. yüzlerce "Fermuar"); ailesi bir kez bulunur
+  const aileOnbellegi = new Map<string, string | null>();
+  fiyatlar.forEach((f, i) => {
+    idIle.set(f.id, f);
+    sira.set(f, i);
+    const anahtar = kalemAnahtari(f.kalem_adi);
+    (anahtarIle.get(anahtar) ?? anahtarIle.set(anahtar, []).get(anahtar)!).push(f);
+    let aile = aileOnbellegi.get(anahtar);
+    if (aile === undefined) {
+      aile = kalemAilesi(f.kalem_adi);
+      aileOnbellegi.set(anahtar, aile);
+    }
+    if (aile != null) (aileIle.get(aile) ?? aileIle.set(aile, []).get(aile)!).push(f);
+  });
+  return { idIle, anahtarIle, aileIle, sira };
+}
+
+/** kalemleEslesir ile aynı sonuç: adı aynı ya da aynı aileden fiyatlar, listedeki sırayla */
+export function eslesenFiyatlar<T extends { id: string; kalem_adi: string }>(dizin: FiyatDizini<T>, kalemAdi: string): T[] {
+  const ayni = dizin.anahtarIle.get(kalemAnahtari(kalemAdi)) ?? [];
+  const aile = kalemAilesi(kalemAdi);
+  const aileden = aile != null ? dizin.aileIle.get(aile) ?? [] : [];
+  if (aileden.length === 0) return ayni;
+  if (ayni.length === 0) return aileden;
+  return Array.from(new Set([...ayni, ...aileden])).sort((a, b) => dizin.sira.get(a)! - dizin.sira.get(b)!);
+}
+
+/** otomatikFiyat ile aynı sonuç, dizinden */
+export function dizindenOtomatikFiyat<T extends KarsilastirilanFiyat & { kalem_adi: string; aciklama: string }>(
+  dizin: FiyatDizini<T>,
+  kalemAdi: string,
+  kurlar: Kurlar,
+  bugun: Date = new Date(),
+): T | null {
+  return otomatikFiyat(kalemAdi, dizin.anahtarIle.get(kalemAnahtari(kalemAdi)) ?? [], kurlar, bugun);
+}

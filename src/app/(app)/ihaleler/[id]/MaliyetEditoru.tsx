@@ -12,7 +12,7 @@ import { SartnameDosyalari } from "@/components/SartnameDosyalari";
 import { Gorseller } from "@/components/Gorseller";
 import { SartnameAnalizi } from "@/components/SartnameAnalizi";
 import type { MarjOnerisi } from "@/lib/marjTavsiyesi";
-import { eskiMi, gunFarki, kalemAnahtari, kalemleEslesir, otomatikFiyat } from "@/lib/tedarikci";
+import { dizindenOtomatikFiyat, eskiMi, eslesenFiyatlar, fiyatDizini, gunFarki, kalemAnahtari, type FiyatDizini } from "@/lib/tedarikci";
 import { fiyatYaz } from "@/lib/format";
 import type { IhaleDosyasi, IhaleGorseli, KalemSablonu, SegmentSablonu, TedarikciFiyatiAdli, Teklif, UrunKalemi, UrunKalemli } from "@/lib/tipler";
 import {
@@ -111,6 +111,8 @@ export function MaliyetEditoru({
   });
   const [kopyaMesaji, setKopyaMesaji] = useState<{ urunId: string; ad: string; ihaleId: string; ihaleAdi: string } | null>(null);
   const kayit = useKayit();
+  // Fiyat listesi bir kez dizinlenir; her tuşa basışta binlerce satır yeniden taranmaz
+  const dizin = useMemo(() => fiyatDizini(fiyatListesi), [fiyatListesi]);
 
   const sonuclar = useMemo(
     () => urunler.map((u) => ({ urun: u, sonuc: hesaplaUrun(maliyetGirdisi(u, kurlar, teklifAyari.paraBirimi)) })),
@@ -401,7 +403,7 @@ export function MaliyetEditoru({
           kurlar={kurlar}
           dosyalar={dosyalar.filter((d) => d.urun_id === urun.id)}
           gorseller={gorseller.filter((g) => g.urun_id === urun.id)}
-          fiyatListesi={fiyatListesi}
+          fiyatDizini={dizin}
           onUrun={(d) => urunDegistir(urun.id, d)}
           onKalem={(kalemId, d) => kalemDegistir(urun.id, kalemId, d)}
           onKalemEkle={(g) => kalemiEkle(urun.id, g)}
@@ -557,7 +559,7 @@ type UrunKartiProps = {
   kurlar: Kurlar;
   dosyalar: IhaleDosyasi[];
   gorseller: IhaleGorseli[];
-  fiyatListesi: TedarikciFiyatiAdli[];
+  fiyatDizini: FiyatDizini<TedarikciFiyatiAdli>;
   onUrun: (d: Partial<UrunKalemli>) => void;
   onKalem: (kalemId: string, d: Partial<UrunKalemi>) => void;
   onKalemEkle: (g: { sablonId: string } | { ad: string; birim: string }) => Promise<void>;
@@ -576,7 +578,7 @@ function UrunKarti({
   kurlar,
   dosyalar,
   gorseller,
-  fiyatListesi,
+  fiyatDizini,
   onUrun,
   onKalem,
   onKalemEkle,
@@ -605,13 +607,13 @@ function UrunKarti({
   const [listeArama, setListeArama] = useState("");
 
   // Kalem adına ya da aynı aileye (ör. "Ana fermuar" ↔ "Fermuar") göre tedarikçi fiyatları
-  const eslesenler = (k: UrunKalemi) => fiyatListesi.filter((f) => kalemleEslesir(f.kalem_adi, k.ad));
+  const eslesenler = (k: UrunKalemi) => eslesenFiyatlar(fiyatDizini, k.ad);
   const fiyatSec = (k: UrunKalemi, f: TedarikciFiyatiAdli) =>
     onKalem(k.id, { birim_fiyat: f.fiyat, para_birimi: f.para_birimi, tedarikci_fiyat_id: f.id });
   // Otomatik doldurma sadece tek bir ürünü anlatan, adı birebir aynı fiyatlarda yapılır
   const otomatikler = urun.urun_kalemleri
     .filter((k) => k.birim_fiyat == null)
-    .map((k) => ({ k, f: otomatikFiyat(k.ad, fiyatListesi, kurlar) }))
+    .map((k) => ({ k, f: dizindenOtomatikFiyat(fiyatDizini, k.ad, kurlar) }))
     .filter((x): x is { k: UrunKalemi; f: TedarikciFiyatiAdli } => x.f != null);
 
   function bosFiyatlariDoldur() {
@@ -691,7 +693,7 @@ function UrunKarti({
               <tbody>
                 {urun.urun_kalemleri.map((k) => {
                   const liste = eslesenler(k);
-                  const kaynak = k.tedarikci_fiyat_id ? fiyatListesi.find((f) => f.id === k.tedarikci_fiyat_id) : null;
+                  const kaynak = k.tedarikci_fiyat_id ? fiyatDizini.idIle.get(k.tedarikci_fiyat_id) ?? null : null;
                   return (
                     <Fragment key={k.id}>
                       <tr className="border-t border-cizgi">
